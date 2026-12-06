@@ -235,6 +235,21 @@ def calculate_weather_statistics(
         )
 
     try:
+    # Work on a copy to avoid modifying the caller's DataFrame.
+        df = df.copy()
+
+        # Normalize date values to Pandas datetime.
+        df["date"] = pd.to_datetime(
+            df["date"],
+            errors="coerce"
+        )
+
+        # Reject records with invalid dates.
+        if df["date"].isna().any():
+            raise DataProcessingException(
+                "Weather data contains invalid dates."
+            )
+
         stats = {}
 
         # Temperature statistics.
