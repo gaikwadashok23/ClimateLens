@@ -1,3 +1,4 @@
+import html
 import logging
 import re
 from datetime import date, timedelta
@@ -8,6 +9,7 @@ import streamlit as st
 
 from services.geocoding_service import GeocodingService
 from services.weather_service import WeatherService
+from forecast_chatbot import render_forecast_chatbot
 from services.analytics_service import (
     clean_weather_data,
     calculate_weather_statistics,
@@ -37,12 +39,492 @@ st.set_page_config(
     page_title="ClimateLens",
     page_icon="🌦️",
     layout="wide",
+    initial_sidebar_state="expanded",
 )
 
-st.title("🌦️ ClimateLens")
-st.caption(
-    "Historical weather analysis, multi-city comparison, "
-    "visualization and PDF reporting."
+
+# =========================================================
+# THEME (CSS)
+# Design tokens: sky / horizon / sun palette, Outfit headings,
+# Figtree body. Light theme is assumed (see .streamlit/config.toml).
+# =========================================================
+
+APP_CSS = """
+@import url('https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=Outfit:wght@500;600;700&display=swap');
+
+:root {
+    --ink: #0B3A5B;
+    --ink-soft: #4A6378;
+    --horizon: #0284C7;
+    --horizon-deep: #075985;
+    --daylight: #EAF5FC;
+    --mist: #F6FAFD;
+    --line: #D3E4F0;
+    --sun: #F6B73C;
+    --card: #FFFFFF;
+    --shadow: 0 6px 20px rgba(7, 89, 133, 0.08);
+}
+
+/* ---------- Base ---------- */
+html, body, .stApp, .stMarkdown, p, label, li, input, textarea, button,
+[data-testid="stMarkdownContainer"] {
+    font-family: 'Figtree', system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+
+h1, h2, h3, h4 {
+    font-family: 'Outfit', 'Figtree', system-ui, sans-serif;
+    color: var(--ink);
+    letter-spacing: -0.01em;
+}
+
+.stApp {
+    background: linear-gradient(180deg, var(--daylight) 0, var(--mist) 340px, #FFFFFF 700px);
+    color: var(--ink);
+}
+
+.block-container {
+    padding-top: 1.75rem;
+    padding-bottom: 3rem;
+    max-width: 1240px;
+}
+
+/* ---------- Hero ---------- */
+.hero {
+    position: relative;
+    overflow: hidden;
+    border-radius: 22px;
+    padding: 34px 36px;
+    margin-bottom: 1.5rem;
+    color: #FFFFFF;
+    background: linear-gradient(120deg, #075985 0%, #0284C7 62%, #38A9DD 100%);
+    box-shadow: var(--shadow);
+}
+
+.hero h1 {
+    color: #FFFFFF;
+    font-size: 2.4rem;
+    line-height: 1.15;
+    margin: 0 0 8px 0;
+    padding: 0;
+}
+
+.hero p {
+    max-width: 560px;
+    margin: 0;
+    font-size: 1.05rem;
+    line-height: 1.55;
+    color: #E6F4FC;
+}
+
+.hero-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 18px;
+}
+
+.hero-chip {
+    background: rgba(255, 255, 255, 0.18);
+    border: 1px solid rgba(255, 255, 255, 0.35);
+    border-radius: 999px;
+    padding: 5px 13px;
+    font-size: 0.85rem;
+    font-weight: 500;
+    color: #FFFFFF;
+}
+
+/* The one moving element: a slowly pulsing sun */
+.hero-sun {
+    position: absolute;
+    right: -40px;
+    top: -50px;
+    width: 230px;
+    height: 230px;
+    border-radius: 50%;
+    background: radial-gradient(circle at 40% 40%, #FFE08A 0%, var(--sun) 45%, rgba(246, 183, 60, 0) 72%);
+    opacity: 0.9;
+    animation: sun-pulse 7s ease-in-out infinite;
+    pointer-events: none;
+}
+
+.hero-cloud {
+    position: absolute;
+    right: 120px;
+    bottom: 14px;
+    font-size: 3.2rem;
+    opacity: 0.35;
+    pointer-events: none;
+}
+
+@keyframes sun-pulse {
+    0%, 100% { transform: scale(1); }
+    50% { transform: scale(1.06); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .hero-sun { animation: none; }
+}
+
+/* ---------- Section headings ---------- */
+.section-head {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 1.6rem 0 0.9rem 0;
+}
+
+.section-head .icon {
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+    background: var(--daylight);
+    border: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1.2rem;
+}
+
+.section-head h3 {
+    margin: 0;
+    padding: 0;
+    font-size: 1.35rem;
+    line-height: 1.2;
+}
+
+.section-head p {
+    margin: 2px 0 0 0;
+    font-size: 0.92rem;
+    color: var(--ink-soft);
+}
+
+/* ---------- City banner ---------- */
+.city-banner {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    padding: 20px 24px;
+    box-shadow: var(--shadow);
+    margin-bottom: 0.5rem;
+}
+
+.city-banner h2 {
+    margin: 0 0 10px 0;
+    padding: 0;
+    font-size: 1.9rem;
+    line-height: 1.2;
+}
+
+.meta-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.meta-chip {
+    background: var(--daylight);
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    padding: 4px 12px;
+    font-size: 0.86rem;
+    color: var(--ink);
+}
+
+.meta-chip strong {
+    font-weight: 600;
+}
+
+/* ---------- KPI cards ---------- */
+.kpi-card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 16px 18px;
+    min-height: 152px;
+    margin-bottom: 14px;
+    box-shadow: var(--shadow);
+}
+
+.kpi-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.kpi-icon {
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1.05rem;
+    flex-shrink: 0;
+}
+
+.kpi-title {
+    font-size: 0.92rem;
+    font-weight: 600;
+    color: var(--ink-soft);
+    line-height: 1.25;
+}
+
+.kpi-value {
+    font-family: 'Outfit', 'Figtree', sans-serif;
+    font-size: 1.85rem;
+    font-weight: 700;
+    color: var(--ink);
+    margin: 12px 0 6px 0;
+    line-height: 1.1;
+    overflow-wrap: anywhere;
+}
+
+.kpi-help {
+    font-size: 0.82rem;
+    color: var(--ink-soft);
+    line-height: 1.4;
+}
+
+/* ---------- Bordered containers (charts, observations) ---------- */
+div[data-testid="stVerticalBlockBorderWrapper"] {
+    background: var(--card);
+    border-color: var(--line) !important;
+    border-radius: 14px !important;
+}
+
+[data-testid="stImage"] img {
+    border-radius: 10px;
+}
+
+[data-testid="stDataFrame"] {
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    overflow: hidden;
+}
+
+[data-testid="stExpander"] {
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--card);
+}
+
+/* ---------- Sidebar ---------- */
+[data-testid="stSidebar"] {
+    background: linear-gradient(180deg, #E1F0FA 0%, var(--mist) 100%);
+    border-right: 1px solid var(--line);
+}
+
+[data-testid="stSidebar"] h2,
+[data-testid="stSidebar"] h3 {
+    color: var(--ink);
+    font-size: 1.1rem;
+}
+
+.brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 4px;
+}
+
+.brand .mark {
+    width: 38px;
+    height: 38px;
+    border-radius: 11px;
+    background: linear-gradient(135deg, #0284C7, #38A9DD);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1.2rem;
+}
+
+.brand .name {
+    font-family: 'Outfit', sans-serif;
+    font-weight: 700;
+    font-size: 1.25rem;
+    color: var(--ink);
+    line-height: 1.1;
+}
+
+.brand .tag {
+    font-size: 0.78rem;
+    color: var(--ink-soft);
+}
+
+/* ---------- Buttons ---------- */
+.stButton > button,
+.stDownloadButton > button {
+    border-radius: 10px;
+    font-weight: 600;
+    border: 1px solid var(--line);
+    transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.stButton > button:hover,
+.stDownloadButton > button:hover {
+    border-color: var(--horizon);
+    color: var(--horizon-deep);
+}
+
+.stButton > button[kind="primary"],
+.stDownloadButton > button[kind="primary"],
+button[data-testid="stBaseButton-primary"] {
+    background: linear-gradient(120deg, #075985, #0284C7);
+    border: none;
+    color: #FFFFFF;
+}
+
+.stButton > button[kind="primary"]:hover,
+.stDownloadButton > button[kind="primary"]:hover,
+button[data-testid="stBaseButton-primary"]:hover {
+    background: linear-gradient(120deg, #0B6AA0, #0396E0);
+    color: #FFFFFF;
+}
+
+/* ---------- Keyboard focus ---------- */
+button:focus-visible,
+input:focus-visible,
+[role="radio"]:focus-visible,
+[role="tab"]:focus-visible {
+    outline: 3px solid #F6B73C !important;
+    outline-offset: 2px;
+}
+
+/* ---------- Empty state ---------- */
+.empty-state {
+    background: var(--card);
+    border: 1px dashed #9CC7E3;
+    border-radius: 18px;
+    padding: 28px 30px;
+    margin-top: 0.5rem;
+}
+
+.empty-state h3 {
+    margin: 0 0 4px 0;
+    padding: 0;
+}
+
+.empty-state > p {
+    margin: 0 0 18px 0;
+    color: var(--ink-soft);
+}
+
+.steps {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px;
+}
+
+.step {
+    background: var(--mist);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 14px 16px;
+}
+
+.step .num {
+    display: inline-flex;
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    background: var(--horizon);
+    color: #FFFFFF;
+    font-weight: 700;
+    font-size: 0.85rem;
+    align-items: center;
+    justify-content: center;
+    margin-bottom: 8px;
+}
+
+.step strong {
+    display: block;
+    color: var(--ink);
+    margin-bottom: 2px;
+}
+
+.step span.desc {
+    font-size: 0.88rem;
+    color: var(--ink-soft);
+}
+
+/* ---------- Footer ---------- */
+.app-footer {
+    text-align: center;
+    color: var(--ink-soft);
+    font-size: 0.85rem;
+    padding: 2rem 0 0.5rem 0;
+}
+
+footer { visibility: hidden; }
+
+/* ---------- Responsive ---------- */
+@media (max-width: 900px) {
+    .steps { grid-template-columns: 1fr; }
+    .hero { padding: 26px 22px; }
+    .hero h1 { font-size: 1.8rem; }
+    .hero-cloud { display: none; }
+}
+"""
+
+st.markdown(f"<style>{APP_CSS}</style>", unsafe_allow_html=True)
+
+
+st.sidebar.markdown(
+    """
+    <div class="brand">
+        <div class="mark" aria-hidden="true">🌦️</div>
+        <div>
+            <div class="name">ClimateLens</div>
+            <div class="tag">Weather history explorer</div>
+        </div>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+
+selected_page = st.sidebar.radio(
+    "Navigation",
+    [
+        "Historical Weather Analytics",
+        "Weather Forecast Assistant",
+    ],
+)
+
+st.sidebar.divider()
+
+
+# =========================================================
+# PAGE ROUTING
+# The forecast assistant is a standalone page with its own
+# controls, so it renders here and the historical page below
+# is skipped.
+# =========================================================
+
+if selected_page == "Weather Forecast Assistant":
+    render_forecast_chatbot()
+    st.stop()
+
+
+# =========================================================
+# HEADER
+# =========================================================
+
+st.markdown(
+    """
+    <div class="hero">
+        <div class="hero-sun" aria-hidden="true"></div>
+        <div class="hero-cloud" aria-hidden="true">☁️</div>
+        <h1>🌦️ ClimateLens</h1>
+        <p>Historical weather analysis, multi-city comparison,
+        visualization and PDF reporting.</p>
+        <div class="hero-chips">
+            <span class="hero-chip">Daily records since 1981</span>
+            <span class="hero-chip">Compare up to 5 cities</span>
+            <span class="hero-chip">Download PDF and CSV</span>
+        </div>
+    </div>
+    """,
+    unsafe_allow_html=True,
 )
 
 
@@ -184,12 +666,35 @@ def format_metric(value, suffix=""):
     return f"{value}{suffix}"
 
 
+# ---------------------------------------------------------
+# UI helpers (presentation only)
+# ---------------------------------------------------------
 
+def section_header(icon, title, subtitle=""):
+    """Render a consistent section heading with an icon tile."""
+    subtitle_html = (
+        f"<p>{html.escape(subtitle)}</p>" if subtitle else ""
+    )
+    st.markdown(
+        f"""
+        <div class="section-head">
+            <div class="icon" aria-hidden="true">{icon}</div>
+            <div>
+                <h3>{html.escape(title)}</h3>
+                {subtitle_html}
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
 
 def render_dashboard(stats):
-    st.subheader("Weather Analytics Summary")
-    st.caption("Key weather indicators for the selected city and date range.")
+    section_header(
+        "📊",
+        "Weather Analytics Summary",
+        "Key weather indicators for the selected city and date range.",
+    )
 
     def get_stat(*keys, default=None):
         """Return the first available key from the stats dictionary."""
@@ -204,33 +709,20 @@ def render_dashboard(stats):
 
         return f"{float(value):.{decimals}f}{suffix}"
 
-    def render_kpi(column, title, value, color, help_text):
+    def render_kpi(column, icon, title, value, color, help_text):
         with column:
             st.markdown(
-                f"""
-                <div style="
-                    background-color: {color}15;
-                    border-left: 5px solid {color};
-                    border-radius: 10px;
-                    padding: 16px;
-                    min-height: 115px;
-                ">
-                    <div style="
-                        color: #555555;
-                        font-size: 14px;
-                        font-weight: 600;
-                    ">{title}</div>
-                    <div style="
-                        color: {color};
-                        font-size: 26px;
-                        font-weight: 700;
-                        margin-top: 10px;
-                    ">{value}</div>
-                </div>
-                """,
+                f'<div class="kpi-card">'
+                f'<div class="kpi-head">'
+                f'<span class="kpi-icon" aria-hidden="true" '
+                f'style="background:{color}22;">{icon}</span>'
+                f'<span class="kpi-title">{title}</span>'
+                f"</div>"
+                f'<div class="kpi-value">{value}</div>'
+                f'<div class="kpi-help">{help_text}</div>'
+                f"</div>",
                 unsafe_allow_html=True,
             )
-            st.caption(help_text)
 
     # Extract analytics values
     avg_temp = get_stat("average_temperature")
@@ -253,6 +745,7 @@ def render_dashboard(stats):
 
     render_kpi(
         row1[0],
+        "🌡️",
         "Average Temperature",
         format_value(avg_temp, " °C"),
         "#E67E22",
@@ -261,6 +754,7 @@ def render_dashboard(stats):
 
     render_kpi(
         row1[1],
+        "🔥",
         "Maximum Temperature",
         format_value(max_temp, " °C"),
         "#E74C3C",
@@ -269,6 +763,7 @@ def render_dashboard(stats):
 
     render_kpi(
         row1[2],
+        "❄️",
         "Minimum Temperature",
         format_value(min_temp, " °C"),
         "#3498DB",
@@ -277,6 +772,7 @@ def render_dashboard(stats):
 
     render_kpi(
         row1[3],
+        "💧",
         "Average Humidity",
         format_value(avg_humidity, "%"),
         "#16A085",
@@ -288,6 +784,7 @@ def render_dashboard(stats):
 
     render_kpi(
         row2[0],
+        "🌧️",
         "Total Precipitation",
         format_value(total_rainfall, " mm"),
         "#2980B9",
@@ -296,6 +793,7 @@ def render_dashboard(stats):
 
     render_kpi(
         row2[1],
+        "☔",
         "Rainy Days",
         format_value(rainy_days, " days", decimals=0),
         "#6C5CE7",
@@ -304,14 +802,16 @@ def render_dashboard(stats):
 
     render_kpi(
         row2[2],
+        "📈",
         "Temperature Trend",
-        str(temp_trend).title(),
+        html.escape(str(temp_trend).title()),
         "#8E44AD",
         "Overall historical temperature trend."
     )
 
     render_kpi(
         row2[3],
+        "✅",
         "Data Completeness",
         format_value(completeness, "%"),
         "#27AE60",
@@ -793,27 +1293,42 @@ if generate_comparison:
 result = st.session_state.get("weather_result")
 
 if result:
-    st.divider()
-
-    st.header(
-        f"{result['city']}, {result['country'] or ''}"
+    location_label = ", ".join(
+        part for part in [result["city"], result["country"]] if part
     )
 
-    st.write(
-        f"**Period:** {result['start_date']} to {result['end_date']}"
+    st.markdown(
+        f"""
+        <div class="city-banner">
+            <h2>📍 {html.escape(location_label)}</h2>
+            <div class="meta-row">
+                <span class="meta-chip"><strong>Period:</strong>
+                    {result['start_date']} to {result['end_date']}</span>
+                <span class="meta-chip"><strong>Weather source:</strong>
+                    {html.escape(str(result['data_source']))}</span>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
     )
-    st.write(f"**Weather Source:** {result['data_source']}")
 
     render_dashboard(result["stats"])
 
-    st.divider()
-    st.subheader("Key Weather Observations")
+    section_header(
+        "🔎",
+        "Key Weather Observations",
+        "Plain-language highlights from the selected period.",
+    )
 
-    for observation in result["observations"]:
-        st.markdown(f"- {observation}")
+    with st.container(border=True):
+        for observation in result["observations"]:
+            st.markdown(f"- {observation}")
 
-    st.divider()
-    st.subheader("Weather Visualizations")
+    section_header(
+        "📉",
+        "Weather Visualizations",
+        "Temperature, precipitation and humidity patterns.",
+    )
 
     chart_paths = result["chart_paths"]
 
@@ -835,21 +1350,23 @@ if result:
         first_key = chart_keys[index]
 
         with col1:
-            st.markdown(f"**{chart_titles[first_key]}**")
-            st.image(
-                chart_paths[first_key],
-                use_container_width=True,
-            )
+            with st.container(border=True):
+                st.markdown(f"**{chart_titles[first_key]}**")
+                st.image(
+                    chart_paths[first_key],
+                    use_container_width=True,
+                )
 
         if index + 1 < len(chart_keys):
             second_key = chart_keys[index + 1]
 
             with col2:
-                st.markdown(f"**{chart_titles[second_key]}**")
-                st.image(
-                    chart_paths[second_key],
-                    use_container_width=True,
-                )
+                with st.container(border=True):
+                    st.markdown(f"**{chart_titles[second_key]}**")
+                    st.image(
+                        chart_paths[second_key],
+                        use_container_width=True,
+                    )
 
     with st.expander("View Historical Weather Records"):
         st.dataframe(
@@ -858,8 +1375,11 @@ if result:
             hide_index=True,
         )
 
-    st.divider()
-    st.subheader("Download Reports")
+    section_header(
+        "⬇️",
+        "Download Reports",
+        "Save the full report or the underlying data.",
+    )
 
     pdf_path = Path(result["pdf_path"])
     download_col1, download_col2 = st.columns(2)
@@ -899,11 +1419,11 @@ comparison = st.session_state.get("comparison_result")
 
 if comparison:
     st.divider()
-    st.header("🌍 Multi-City Weather Comparison")
 
-    st.write(
-        f"**Period:** {comparison['start_date']} "
-        f"to {comparison['end_date']}"
+    section_header(
+        "🌍",
+        "Multi-City Weather Comparison",
+        f"Period: {comparison['start_date']} to {comparison['end_date']}",
     )
 
     comparison_rows = comparison["results"]
@@ -912,7 +1432,7 @@ if comparison:
     if comparison_rows:
         comparison_df = pd.DataFrame(comparison_rows)
 
-        st.subheader("Weather Statistics Comparison")
+        st.markdown("#### Weather Statistics Comparison")
 
         st.dataframe(
             comparison_df,
@@ -920,74 +1440,88 @@ if comparison:
             hide_index=True,
         )
 
-        st.subheader("Average Temperature by City")
+        chart_col1, chart_col2 = st.columns(2)
 
-        average_temperature = comparison_df[
-            ["City", "Average Temperature (°C)"]
-        ].dropna().set_index("City")
+        with chart_col1:
+            with st.container(border=True):
+                st.markdown("**Average Temperature by City**")
 
-        if not average_temperature.empty:
-            st.bar_chart(average_temperature)
-        else:
-            st.info("Average temperature data is unavailable.")
+                average_temperature = comparison_df[
+                    ["City", "Average Temperature (°C)"]
+                ].dropna().set_index("City")
 
-        st.subheader("Total Rainfall by City")
+                if not average_temperature.empty:
+                    st.bar_chart(average_temperature)
+                else:
+                    st.info("Average temperature data is unavailable.")
 
-        total_rainfall = comparison_df[
-            ["City", "Total Rainfall (mm)"]
-        ].dropna().set_index("City")
+        with chart_col2:
+            with st.container(border=True):
+                st.markdown("**Total Rainfall by City**")
 
-        if not total_rainfall.empty:
-            st.bar_chart(total_rainfall)
-        else:
-            st.info("Rainfall data is unavailable.")
+                total_rainfall = comparison_df[
+                    ["City", "Total Rainfall (mm)"]
+                ].dropna().set_index("City")
+
+                if not total_rainfall.empty:
+                    st.bar_chart(total_rainfall)
+                else:
+                    st.info("Rainfall data is unavailable.")
 
         # Daily trends across cities
-        st.divider()
-        st.subheader("Daily Temperature Trends")
-
-        temperature_comparison = build_daily_comparison_frame(
-            city_weather_data,
-            "temperature_mean",
+        section_header(
+            "📈",
+            "Daily Trends",
+            "How each city changed day by day.",
         )
 
-        if not temperature_comparison.empty:
-            st.line_chart(
-                temperature_comparison,
-                use_container_width=True,
+        with st.container(border=True):
+            st.markdown("**Daily Temperature Trends**")
+
+            temperature_comparison = build_daily_comparison_frame(
+                city_weather_data,
+                "temperature_mean",
             )
-        else:
-            st.info("Daily temperature comparison is unavailable.")
 
-        st.subheader("Daily Humidity Trends")
+            if not temperature_comparison.empty:
+                st.line_chart(
+                    temperature_comparison,
+                    use_container_width=True,
+                )
+            else:
+                st.info("Daily temperature comparison is unavailable.")
 
-        humidity_comparison = build_daily_comparison_frame(
-            city_weather_data,
-            "humidity_mean",
-        )
+        with st.container(border=True):
+            st.markdown("**Daily Humidity Trends**")
 
-        if not humidity_comparison.empty:
-            st.line_chart(
-                humidity_comparison,
-                use_container_width=True,
+            humidity_comparison = build_daily_comparison_frame(
+                city_weather_data,
+                "humidity_mean",
             )
-        else:
-            st.info("Daily humidity comparison is unavailable.")
 
-        st.subheader("Daily Rainfall Trends")
+            if not humidity_comparison.empty:
+                st.line_chart(
+                    humidity_comparison,
+                    use_container_width=True,
+                )
+            else:
+                st.info("Daily humidity comparison is unavailable.")
 
-        rainfall_comparison = build_daily_comparison_frame(
-            city_weather_data,
-            "rainfall",
-        )
+        with st.container(border=True):
+            st.markdown("**Daily Rainfall Trends**")
 
-        if not rainfall_comparison.empty:
-            st.line_chart(
-                rainfall_comparison,
-                use_container_width=True,
+            rainfall_comparison = build_daily_comparison_frame(
+                city_weather_data,
+                "rainfall",
             )
-        else:
-            st.info("Daily rainfall comparison is unavailable.")
+
+            if not rainfall_comparison.empty:
+                st.line_chart(
+                    rainfall_comparison,
+                    use_container_width=True,
+                )
+            else:
+                st.info("Daily rainfall comparison is unavailable.")
 
         with st.expander("View Individual City Weather Records"):
             for city_label, city_df in city_weather_data.items():
@@ -1024,8 +1558,44 @@ if comparison:
 # =========================================================
 
 if not result and not comparison:
-    st.info(
-        "Search for a city, select a historical date range, "
-        "and generate a weather report. You can also add "
-        "2 to 5 cities to compare their weather conditions."
+    st.markdown(
+        """
+        <div class="empty-state">
+            <h3>Start with a city</h3>
+            <p>Search for a city, choose a historical date range and
+            generate a report. You can also add 2 to 5 cities to
+            compare their weather.</p>
+            <div class="steps">
+                <div class="step">
+                    <span class="num">1</span>
+                    <strong>Search a city</strong>
+                    <span class="desc">Type a name in the sidebar and
+                    pick the right match.</span>
+                </div>
+                <div class="step">
+                    <span class="num">2</span>
+                    <strong>Pick the dates</strong>
+                    <span class="desc">Choose any range from 1981 up to
+                    five days ago.</span>
+                </div>
+                <div class="step">
+                    <span class="num">3</span>
+                    <strong>Generate the report</strong>
+                    <span class="desc">Get stats, charts, a PDF and CSV
+                    download.</span>
+                </div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
     )
+
+
+# =========================================================
+# FOOTER
+# =========================================================
+
+st.markdown(
+    '<div class="app-footer">ClimateLens: historical weather analytics</div>',
+    unsafe_allow_html=True,
+)
