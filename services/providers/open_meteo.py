@@ -32,6 +32,10 @@ class OpenMeteoProvider:
 
         adapter = HTTPAdapter(max_retries=retry)
         self.session.mount("https://", adapter)
+        
+    
+
+    
 
     def fetch(
         self,
@@ -56,12 +60,22 @@ class OpenMeteoProvider:
             "timezone": "auto",
         }
 
+        logger.info(
+            "OPEN-METEO API REQUEST | Latitude: %s | Longitude: %s | Start: %s | End: %s",
+            latitude,
+            longitude,
+            start_date,
+            end_date,
+        )
+
         try:
+            # Make only ONE API request
             response = self.session.get(
                 settings.WEATHER_API_URL,
                 params=params,
                 timeout=settings.API_TIMEOUT,
             )
+
             response.raise_for_status()
 
             try:
@@ -140,7 +154,10 @@ class OpenMeteoProvider:
                     errors="coerce",
                 )
 
-            df = df.replace([float("inf"), float("-inf")], float("nan"))
+            df = df.replace(
+                [float("inf"), float("-inf")],
+                float("nan"),
+            )
 
             if df.drop(columns=["date"]).notna().sum().sum() == 0:
                 raise WeatherDataException(
@@ -162,32 +179,45 @@ class OpenMeteoProvider:
             df.attrs["timezone"] = payload.get("timezone")
 
             logger.info(
-                "Retrieved %s records from Open-Meteo.",
+                "OPEN-METEO API SUCCESS | Retrieved %s records | Location: (%s, %s)",
                 len(df),
+                latitude,
+                longitude,
             )
 
             return df
 
         except requests.exceptions.Timeout as exc:
+            logger.exception("OPEN-METEO API TIMEOUT")
+
             raise WeatherAPIException(
                 "Open-Meteo request timed out."
             ) from exc
 
         except requests.exceptions.ConnectionError as exc:
+            logger.exception("OPEN-METEO CONNECTION ERROR")
+
             raise WeatherAPIException(
                 "Unable to connect to Open-Meteo."
             ) from exc
 
         except requests.exceptions.HTTPError as exc:
+            logger.exception("OPEN-METEO HTTP ERROR")
+
             raise WeatherAPIException(
                 "Open-Meteo HTTP request failed.",
                 detail=str(exc),
             ) from exc
 
         except requests.exceptions.RequestException as exc:
+            logger.exception("OPEN-METEO REQUEST FAILED")
+
             raise WeatherAPIException(
                 "Open-Meteo request failed."
             ) from exc
 
+
     def close(self):
+        """Close the HTTP session."""
         self.session.close()
+        logger.info("Open-Meteo HTTP session closed.")
